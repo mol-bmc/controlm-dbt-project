@@ -1,0 +1,291 @@
+{
+  "mol-test-dbt" : {
+    "Type" : "Folder",
+    "ControlmServer" : "smprod",
+    "OrderMethod" : "Manual",
+    "ActiveRetentionPolicy" : "CleanEndedOK",
+    "SubApplication" : "SM_DBT_FLIGHT_ANALYTICS",
+    "CreatedBy" : "user1@example.com",
+    "Application" : "SM_DBT_FLIGHT_ANALYTICS",
+    "When" : {
+      "RuleBasedCalendars" : {
+        "Included" : [ "EVERYDAY" ],
+        "EVERYDAY" : {
+          "Type" : "Calendar:RuleBased",
+          "When" : {
+            "DaysRelation" : "OR",
+            "WeekDays" : [ "NONE" ],
+            "MonthDays" : [ "ALL" ]
+          }
+        }
+      }
+    },
+    "BUILD_DBT_MARTS" : {
+      "Type" : "Job:DBT",
+      "ConnectionProfile" : "MOL-DBT-CP",
+      "DBT Job Id" : "<dbt-job-id>",
+      "Override Job Commands" : "unchecked",
+      "SubApplication" : "SM_DBT_FLIGHT_ANALYTICS",
+      "Host" : "<gcp-agent-host>",
+      "CreatedBy" : "user1@example.com",
+      "Description" : "Runs \"dbt build\" on the GCP-side Control-M agent, executing all staging models (stg_airlines, stg_airports, stg_flights), the intermediate model (int_flight_enriched), and the three business marts (mart_route_performance, mart_airport_congestion, mart_delay_cascade). Executes 8 inline data quality tests. This is the transformation layer; a failure here means bad data and blocks the AI step. Uses the dbt Cloud API via connection profile MOL-DBT-CP.",
+      "RunAs" : "MOL-DBT-CP",
+      "Application" : "SM_DBT_FLIGHT_ANALYTICS",
+      "When" : {
+        "WeekDays" : [ "NONE" ],
+        "MonthDays" : [ "ALL" ],
+        "DaysRelation" : "OR"
+      },
+      "eventsToWaitFor" : {
+        "Type" : "WaitForEvents",
+        "Events" : [ {
+          "Event" : "OS_Job_1-TO-mol-test-dbt"
+        } ]
+      },
+      "eventsToAdd" : {
+        "Type" : "AddEvents",
+        "Events" : [ {
+          "Order" : "2",
+          "Event" : "mol-test-dbt-TO-Prep_Bedrock_Payload"
+        } ]
+      },
+      "eventsToDelete" : {
+        "Type" : "DeleteEvents",
+        "Events" : [ {
+          "Order" : "1",
+          "Event" : "OS_Job_1-TO-mol-test-dbt"
+        } ]
+      }
+    },
+    "GENERATE_AI_BRIEFING" : {
+      "Type" : "Job:AWS Lambda",
+      "ConnectionProfile" : "JOG-AWS-LAMBDA-EAST1",
+      "Append Log to Output" : "unchecked",
+      "Function Name" : "flight-briefing-invoke",
+      "Parameters" : "{\"input_bucket\":\"<s3-bucket-name>\",\"input_key\":\"payloads/2026-07-15/input.json\",\"output_bucket\":\"<s3-bucket-name>\",\"output_key\":\"responses/2026-07-15/output.json\"}",
+      "SubApplication" : "SM_DBT_FLIGHT_ANALYTICS",
+      "Host" : "<aws-host-1>",
+      "CreatedBy" : "user2@example.com",
+      "Description" : "Invokes the \"flight-briefing-invoke\" AWS Lambda function via the Control-M AWS Lambda plug-in. The Lambda reads the payload from S3, sends it to the \"flight-analytics-agent\" Bedrock Agent (Agent ID <bedrock-agent-id>, alias <bedrock-agent-alias>) for cross-mart synthesis, and writes the structured executive briefing back to s3://<s3-bucket-name>/responses/<date>/output.json. Typical runtime: 45-60 seconds. Returns severity level and output URI on success.",
+      "RunAs" : "JOG-AWS-LAMBDA-EAST1",
+      "Application" : "SM_DBT_FLIGHT_ANALYTICS",
+      "When" : {
+        "WeekDays" : [ "NONE" ],
+        "MonthDays" : [ "ALL" ],
+        "DaysRelation" : "OR"
+      },
+      "eventsToWaitFor" : {
+        "Type" : "WaitForEvents",
+        "Events" : [ {
+          "Event" : "MFT_PAYLOAD_GCS_TO_S3-TO-INVOKE_BEDROCK_LAMBDA"
+        } ]
+      },
+      "eventsToAdd" : {
+        "Type" : "AddEvents",
+        "Events" : [ {
+          "Order" : "2",
+          "Event" : "INVOKE_BEDROCK_LAMBDA-TO-REFRESH_QUICKSIGHT"
+        } ]
+      },
+      "eventsToDelete" : {
+        "Type" : "DeleteEvents",
+        "Events" : [ {
+          "Order" : "1",
+          "Event" : "MFT_PAYLOAD_GCS_TO_S3-TO-INVOKE_BEDROCK_LAMBDA"
+        } ]
+      }
+    },
+    "LOAD_RAW_FLIGHTS" : {
+      "Type" : "Job:Script",
+      "SubApplication" : "SM_DBT_FLIGHT_ANALYTICS",
+      "FileName" : "load_flights_to_bq.sh",
+      "Host" : "<gcp-agent-host>",
+      "FilePath" : "/home/ctmagent/",
+      "CreatedBy" : "user1@example.com",
+      "Description" : "Loads raw flight data (airlines, airports, flights CSVs) into the \"airline_raw\" dataset in BigQuery project \"<gcp-project-id>\". This is the source data ingest step; everything downstream depends on this completing successfully. Runs a bash script on the GCP-side Control-M agent that uses \"bq load\" with explicit schema validation.",
+      "RunAs" : "ctmagent",
+      "Application" : "SM_DBT_FLIGHT_ANALYTICS",
+      "When" : {
+        "WeekDays" : [ "NONE" ],
+        "MonthDays" : [ "ALL" ],
+        "DaysRelation" : "OR"
+      },
+      "eventsToAdd" : {
+        "Type" : "AddEvents",
+        "Events" : [ {
+          "Event" : "OS_Job_1-TO-mol-test-dbt"
+        } ]
+      }
+    },
+    "PAYLOAD_GCS_TO_S3" : {
+      "Type" : "Job:FileTransfer",
+      "ConnectionProfileSrc" : "joggcp",
+      "ConnectionProfileDest" : "MFTS3",
+      "S3BucketNameDest" : "<s3-bucket-name>",
+      "GCSBucketNameSrc" : "<gcs-bucket-name>",
+      "SubApplication" : "SM_DBT_FLIGHT_ANALYTICS",
+      "Host" : "<mft-host>",
+      "CreatedBy" : "user2@example.com",
+      "Description" : "Cross-cloud file transfer via the Control-M MFT plug-in. Moves the daily payload JSON from Google Cloud Storage (gs://<gcs-bucket-name>/payloads/) to Amazon S3 (s3://<s3-bucket-name>/payloads/) so the AWS-side Bedrock Agent can read it. Uses two connection profiles: \"joggcp\" for GCS auth and \"MFTS3\" for S3 auth. This is the bridge between the GCP data plane and the AWS AI plane.",
+      "RunAs" : "joggcp+MFTS3",
+      "Application" : "SM_DBT_FLIGHT_ANALYTICS",
+      "Variables" : [ {
+        "FTP-LOSTYPE" : "Unix"
+      }, {
+        "FTP-CONNTYPE1" : "GCS"
+      }, {
+        "FTP-ROSTYPE" : "Unix"
+      }, {
+        "FTP-CONNTYPE2" : "S3"
+      }, {
+        "FTP-CM_VER" : "9.0.00"
+      }, {
+        "FTP-COMPRESSION11" : "0"
+      }, {
+        "FTP-COMPRESSION21" : "0"
+      }, {
+        "FTP-OVERRIDE_WATCH_INTERVAL1" : "0"
+      }, {
+        "FTP-POSTCMD_ON_FAILURE1" : "0"
+      }, {
+        "FTP-SYNC_DIR_NO_DEL1" : "0"
+      } ],
+      "FileTransfers" : [ {
+        "TransferType" : "Binary",
+        "TransferOption" : "SrcToDest",
+        "Src" : "payloads/2026-07-15/input.json",
+        "Dest" : "payloads/2026-07-15/input.json",
+        "SRC_PATTERN" : "Wildcard",
+        "ABSTIME" : "0",
+        "TIMELIMIT" : "0",
+        "UNIQUE" : "0",
+        "SRCOPT" : "0",
+        "IF_EXIST" : "0",
+        "DSTOPT" : "0",
+        "ContinueOnFailure" : false,
+        "DeleteFileOnDestIfFails" : false,
+        "FailJobOnDestActionFailure" : false,
+        "FailJobOnSourceCommandFailure" : false,
+        "FailJobOnDestCommandFailure" : false,
+        "RECURSIVE" : "0",
+        "EXCLUDE_WILDCARD" : "0",
+        "TRIM" : "1",
+        "NULLFLDS" : "0",
+        "VERNUM" : "0",
+        "CASEIFS" : "0",
+        "FileWatcherOptions" : {
+          "MinDetectedSizeInBytes" : "0",
+          "UnitsOfTimeLimit" : "Minutes",
+          "SkipToNextFileIfCriteriaNotMatch" : false
+        },
+        "IncrementalTransfer" : {
+          "IncrementalTransferEnabled" : false,
+          "MaxModificationAgeForFirstRunEnabled" : false,
+          "MaxModificationAgeForFirstRunInHours" : "0"
+        },
+        "SimultaneousTransfer" : {
+          "TransferMultipleFilesSimultaneously" : false
+        }
+      } ],
+      "When" : {
+        "WeekDays" : [ "NONE" ],
+        "MonthDays" : [ "ALL" ],
+        "DaysRelation" : "OR"
+      },
+      "eventsToWaitFor" : {
+        "Type" : "WaitForEvents",
+        "Events" : [ {
+          "Event" : "Prep_Bedrock_Payload-TO-MFT_PAYLOAD_GCS_TO_S3"
+        } ]
+      },
+      "eventsToAdd" : {
+        "Type" : "AddEvents",
+        "Events" : [ {
+          "Order" : "2",
+          "Event" : "MFT_PAYLOAD_GCS_TO_S3-TO-INVOKE_BEDROCK_AGENT"
+        }, {
+          "Order" : "3",
+          "Event" : "MFT_PAYLOAD_GCS_TO_S3-TO-AI_AWS_Bedrock_Agent_Job_1"
+        }, {
+          "Order" : "4",
+          "Event" : "MFT_PAYLOAD_GCS_TO_S3-TO-INVOKE_BEDROCK_LAMBDA"
+        } ]
+      },
+      "eventsToDelete" : {
+        "Type" : "DeleteEvents",
+        "Events" : [ {
+          "Order" : "1",
+          "Event" : "Prep_Bedrock_Payload-TO-MFT_PAYLOAD_GCS_TO_S3"
+        } ]
+      }
+    },
+    "PREP_AGENT_PAYLOAD" : {
+      "Type" : "Job:Command",
+      "SubApplication" : "SM_DBT_FLIGHT_ANALYTICS",
+      "FileName" : "prepare_bedrock_payload.py",
+      "Host" : "<gcp-agent-host>",
+      "FilePath" : "/home/ctmagent/",
+      "CreatedBy" : "user1@example.com",
+      "Description" : "Assembles the Bedrock Agent input payload from the three dbt marts. Python job running on the GCP-side agent that reads the top 50 records from each mart (worst routes by arrival delay, most congested airports by congestion score, highest-risk cascade routes by risk score) plus fleet-wide baseline aggregates. Writes the structured JSON payload (~65 KB) to \"gs://<gcs-bucket-name>/payloads/<date>/input.json\". Exit codes: 0 = success, 2 = retryable, 3 = data validation failure.",
+      "RunAs" : "ctmagent",
+      "Application" : "SM_DBT_FLIGHT_ANALYTICS",
+      "Command" : "/usr/bin/python3 /home/ctmagent/prepare_bedrock_payload.py",
+      "When" : {
+        "WeekDays" : [ "NONE" ],
+        "MonthDays" : [ "ALL" ],
+        "DaysRelation" : "OR"
+      },
+      "eventsToWaitFor" : {
+        "Type" : "WaitForEvents",
+        "Events" : [ {
+          "Event" : "mol-test-dbt-TO-Prep_Bedrock_Payload"
+        } ]
+      },
+      "eventsToAdd" : {
+        "Type" : "AddEvents",
+        "Events" : [ {
+          "Order" : "2",
+          "Event" : "Prep_Bedrock_Payload-TO-MFT_PAYLOAD_GCS_TO_S3"
+        } ]
+      },
+      "eventsToDelete" : {
+        "Type" : "DeleteEvents",
+        "Events" : [ {
+          "Order" : "1",
+          "Event" : "mol-test-dbt-TO-Prep_Bedrock_Payload"
+        } ]
+      }
+    },
+    "REFRESH_QS_DASHBOARD" : {
+      "Type" : "Job:AWS QuickSight",
+      "ConnectionProfile" : "AWS-QUICKSIGHT",
+      "AWS Dataset ID" : "<quicksight-dataset-id>",
+      "Refresh Type" : "Full Refresh",
+      "Status Polling Frequency" : "60",
+      "Failure Tolerance" : "0",
+      "SubApplication" : "SM_DBT_FLIGHT_ANALYTICS",
+      "Host" : "<aws-host-2>",
+      "CreatedBy" : "user2@example.com",
+      "Description" : "Triggers a full refresh of the QuickSight dataset flight-briefings via the AWS QuickSight plug-in, pulling the latest agent-generated briefing from S3 into SPICE. Powers the executive briefing dashboard. Uses an If-Action to gracefully handle a known QuickSight plug-in completion-verification issue while ensuring downstream jobs proceed on actual refresh success.",
+      "RunAs" : "AWS-QUICKSIGHT",
+      "Application" : "SM_DBT_FLIGHT_ANALYTICS",
+      "When" : {
+        "WeekDays" : [ "NONE" ],
+        "MonthDays" : [ "ALL" ],
+        "DaysRelation" : "OR"
+      },
+      "eventsToWaitFor" : {
+        "Type" : "WaitForEvents",
+        "Events" : [ {
+          "Event" : "INVOKE_BEDROCK_LAMBDA-TO-REFRESH_QUICKSIGHT"
+        } ]
+      },
+      "eventsToDelete" : {
+        "Type" : "DeleteEvents",
+        "Events" : [ {
+          "Event" : "INVOKE_BEDROCK_LAMBDA-TO-REFRESH_QUICKSIGHT"
+        } ]
+      }
+    }
+  }
+}
